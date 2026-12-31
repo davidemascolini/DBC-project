@@ -20,7 +20,6 @@ from video import VideoRecorder
 from agent.baseline_agent import BaselineAgent
 from agent.bisim_agent import BisimAgent
 from agent.deepmdp_agent import DeepMDPAgent
-from agents.navigation.carla_env import CarlaEnv
 
 
 def parse_args():
@@ -46,6 +45,8 @@ def parse_args():
     parser.add_argument('--k', default=3, type=int, help='number of steps for inverse model')
     parser.add_argument('--bisim_coef', default=0.5, type=float, help='coefficient for bisim terms')
     parser.add_argument('--load_encoder', default=None, type=str)
+    parser.add_argument('--freeze_encoder', default=False, action='store_true',
+                        help='keep the encoder given by --load_encoder fixed while training SAC')
     # eval
     parser.add_argument('--eval_freq', default=10, type=int)  # TODO: master had 10000
     parser.add_argument('--num_eval_episodes', default=20, type=int)
@@ -88,6 +89,11 @@ def parse_args():
     parser.add_argument('--render', default=False, action='store_true')
     parser.add_argument('--port', default=2000, type=int)
     args = parser.parse_args()
+    if args.freeze_encoder:
+        if not args.load_encoder:
+            parser.error('--freeze_encoder requires --load_encoder')
+        if args.agent != 'baseline' or args.decoder_type != 'identity':
+            parser.error('--freeze_encoder requires --agent baseline and --decoder_type identity')
     return args
 
 
@@ -265,6 +271,10 @@ def make_agent(obs_shape, action_shape, args, device):
         encoder_dict = {k[8:]: v for k, v in encoder_dict.items() if 'encoder.' in k}  # hack to remove encoder. string
         agent.actor.encoder.load_state_dict(encoder_dict)
         agent.critic.encoder.load_state_dict(encoder_dict)
+        agent.critic_target.encoder.load_state_dict(encoder_dict)
+
+    if args.freeze_encoder:
+        agent.freeze_encoder()
 
     return agent
 
@@ -274,6 +284,7 @@ def main():
     utils.set_seed_everywhere(args.seed)
 
     if args.domain_name == 'carla':
+        from agents.navigation.carla_env import CarlaEnv
         env = CarlaEnv(
             render_display=args.render,  # for local debugging only
             display_text=args.render,  # for local debugging only
@@ -338,13 +349,19 @@ def main():
     assert env.action_space.low.min() >= -1
     assert env.action_space.high.max() <= 1
 
-    replay_buffer = utils.ReplayBuffer(
+    buffer_kwargs = dict(
         obs_shape=env.observation_space.shape,
         action_shape=env.action_space.shape,
         capacity=args.replay_buffer_capacity,
         batch_size=args.batch_size,
         device=device
     )
+    # the inverse decoder needs k_obses and --save_buffer needs save(): only the
+    # original buffer has them
+    if args.encoder_type.startswith('pixel') and args.decoder_type != 'inverse' and not args.save_buffer:
+        replay_buffer = utils.FrameReplayBuffer(frame_stack=args.frame_stack, **buffer_kwargs)
+    else:
+        replay_buffer = utils.ReplayBuffer(**buffer_kwargs)
 
     agent = make_agent(
         obs_shape=env.observation_space.shape,
@@ -410,7 +427,8 @@ def main():
         episode_reward += reward
 
         replay_buffer.add(obs, action, curr_reward, reward, next_obs, done_bool)
-        np.copyto(replay_buffer.k_obses[replay_buffer.idx - args.k], next_obs)
+        if args.decoder_type == 'inverse':
+            np.copyto(replay_buffer.k_obses[replay_buffer.idx - args.k], next_obs)
 
         obs = next_obs
         episode_step += 1

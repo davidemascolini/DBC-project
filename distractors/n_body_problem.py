@@ -139,9 +139,14 @@ class Planets(object):
         plt.pause(1)
         if file_name is None:
             file_name = self.__class__.__name__.lower() + '.gif'
-        file_name = 'images/' + file_name
         print('Saving file {} ...'.format(file_name))
-        anim.save(file_name, writer='imagemagick')
+        if file_name.endswith('.gif'):
+            writer = 'pillow'
+        else:
+            import imageio_ffmpeg  # ships its own ffmpeg, so no system install is needed
+            plt.rcParams['animation.ffmpeg_path'] = imageio_ffmpeg.get_ffmpeg_exe()
+            writer = 'ffmpeg'
+        anim.save(file_name, writer=writer)
         plt.close(fig)
 
     def assert_bodies_in_box(self):

@@ -57,6 +57,7 @@ class BaselineAgent(object):
         self.critic_target_update_freq = critic_target_update_freq
         self.decoder_update_freq = decoder_update_freq
         self.decoder_type = decoder_type
+        self.encoder_frozen = False
         self.hinge = 1.
         self.sigma = 0.5
 
@@ -142,6 +143,13 @@ class BaselineAgent(object):
 
         self.train()
         self.critic_target.train()
+
+    def freeze_encoder(self):
+        """Stop every update to the encoders, so that only the SAC heads are trained."""
+        self.encoder_frozen = True
+        for model in (self.actor, self.critic, self.critic_target):
+            for param in model.encoder.parameters():
+                param.requires_grad = False
 
     def energy(self, state, action, next_state, no_trans=False):
         """Energy function based on normalized squared L2 norm."""
@@ -324,10 +332,11 @@ class BaselineAgent(object):
             utils.soft_update_params(
                 self.critic.Q2, self.critic_target.Q2, self.critic_tau
             )
-            utils.soft_update_params(
-                self.critic.encoder, self.critic_target.encoder,
-                self.encoder_tau
-            )
+            if not self.encoder_frozen:
+                utils.soft_update_params(
+                    self.critic.encoder, self.critic_target.encoder,
+                    self.encoder_tau
+                )
 
         if self.decoder is not None and step % self.decoder_update_freq == 0:  # decoder_type is pixel
             self.update_decoder(obs, action, next_obs, L, step)
